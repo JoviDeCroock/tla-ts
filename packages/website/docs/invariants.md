@@ -6,6 +6,8 @@ TLA-ts evaluates two kinds of exported function in every state. An invariant mus
 
 An invariant is an exported function that takes no parameters and returns a boolean. TLA-ts calls it in every state it reaches. The run fails in the first state where the function returns `false`.
 
+TLA-ts treats `export const safe: () => boolean = makeCheck()` as a [check](#a-check-must-not-throw). Returning `false` passes. To require `true`, write `const check = makeCheck()` and `export const safe = () => check()`.
+
 This is the bank transfer from [State and actions](/docs/state-and-actions), with its guard removed:
 
 ```ts
