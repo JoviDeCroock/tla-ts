@@ -800,6 +800,13 @@ const planModel = (
   const listed = new Set([
     ...commonJs.locals.values(),
     ...file.statements.flatMap((statement) =>
+      ts.isExportAssignment(statement) &&
+      statement.isExportEquals !== true &&
+      ts.isIdentifier(statement.expression)
+        ? [statement.expression.text]
+        : [],
+    ),
+    ...file.statements.flatMap((statement) =>
       ts.isExportDeclaration(statement) &&
       statement.moduleSpecifier === undefined &&
       statement.exportClause !== undefined &&

@@ -217,7 +217,9 @@ const isPossiblyCallable = (declaration: ts.VariableDeclaration) => {
   return (
     initializer !== undefined &&
     (type === undefined
-      ? ts.isIdentifier(initializer) || ts.isPropertyAccessExpression(initializer)
+      ? ts.isIdentifier(initializer) ||
+        ts.isPropertyAccessExpression(initializer) ||
+        ts.isCallExpression(initializer)
       : ts.isFunctionTypeNode(type) ||
         ts.isTypeReferenceNode(type) ||
         (ts.isTypeLiteralNode(type) && type.members.some(ts.isCallSignatureDeclaration)))
@@ -243,7 +245,7 @@ export const hasExports = (sourceFile: ts.SourceFile, commonJs: CommonJsExports)
       hasModifier(statement, ts.SyntaxKind.ExportKeyword),
   );
 
-const isFunctionName = (sourceFile: ts.SourceFile, name: string) =>
+const isFunctionName = (sourceFile: ts.SourceFile, name: string, shouldIncludePossible = false) =>
   sourceFile.statements.some((other) =>
     ts.isFunctionDeclaration(other)
       ? other.name?.text === name && other.body !== undefined
@@ -252,14 +254,15 @@ const isFunctionName = (sourceFile: ts.SourceFile, name: string) =>
           (declaration) =>
             ts.isIdentifier(declaration.name) &&
             declaration.name.text === name &&
-            getAnyFunction(declaration)?.body !== undefined,
+            (getAnyFunction(declaration)?.body !== undefined ||
+              (shouldIncludePossible && isPossiblyCallable(declaration))),
         ),
   );
 
 const isFunctionExportedByDefault = (sourceFile: ts.SourceFile, statement: ts.ExportAssignment) => {
   const expression = statement.expression;
   return ts.isIdentifier(expression) && statement.isExportEquals !== true
-    ? isFunctionName(sourceFile, expression.text)
+    ? isFunctionName(sourceFile, expression.text, true)
     : getFunction(statement)?.body !== undefined;
 };
 

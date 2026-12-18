@@ -1048,6 +1048,48 @@ Show == PrintT("openReadable throws: example") /\\ PrintT([function |-> "openRea
   });
 
   it.each([
+    "export const check = makeCheck();",
+    "const check = makeCheck(); export default check;",
+  ])("checks an inferred factory export on its own with %s", (declaration) => {
+    const directory = copyFixtures("passing");
+    writeFileSync(
+      join(directory, "factory.ts"),
+      `
+      const makeCheck = () => (value: boolean) => {
+        if (value) throw new Error("broken");
+      };
+      ${declaration}
+    `,
+    );
+    const result = runCli(directory, ["-strictThrows", "factory.ts"]);
+    expect(result.status).toBe(10);
+    expect(result.stdout).toContain("check throws: broken");
+  });
+
+  it.each(["", ": () => number"])(
+    "checks an inferred factory export with return annotation %j",
+    (annotation) => {
+      const directory = copyFixtures("passing");
+      writeFileSync(
+        join(directory, "factory.ts"),
+        `
+      let count = 0;
+      export function advance() { count = 1; }
+      const makeCheck = ()${annotation} => () => {
+        if (count === 1) throw new TypeError("broken");
+        return count;
+      };
+      export const read = makeCheck();
+    `,
+      );
+      const result = runCli(directory, ["-strictThrows", "factory.ts"]);
+      expect(result.status).toBe(14);
+      expect(result.stdout).toContain("broken");
+      expect(result.stdout).toContain("<advance ");
+    },
+  );
+
+  it.each([
     ["export const isEmpty = () => false;\n", 12],
     ["", 0],
   ])(

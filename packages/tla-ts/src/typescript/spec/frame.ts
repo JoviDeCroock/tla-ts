@@ -1096,13 +1096,16 @@ export const frameModel = (
     const signature =
       type !== undefined
         ? getCalledSignature(checker.getTypeFromTypeNode(type), initializer)
-        : ts.isIdentifier(aliased) || ts.isPropertyAccessExpression(aliased)
+        : ts.isIdentifier(aliased) ||
+            ts.isPropertyAccessExpression(aliased) ||
+            ts.isCallExpression(aliased)
           ? getCalledSignature(checker.getTypeAtLocation(declared.identifier), initializer)
           : undefined;
     const called = signature?.value.getDeclaration();
     return signature !== undefined &&
       called !== undefined &&
       (type !== undefined ||
+        ts.isCallExpression(aliased) ||
         ((ts.isFunctionDeclaration(called) ||
           ts.isMethodDeclaration(called) ||
           ts.isArrowFunction(called) ||
