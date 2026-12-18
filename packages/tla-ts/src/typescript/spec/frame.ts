@@ -3717,6 +3717,7 @@ export const frameModel = (
       ...parameter,
       tla: names.getFresh(parameter.name),
     }));
+  const guardSamples = new Map<string, string>();
   const translateStep = (definition: Exported) => {
     const parameters = declareParameters(definition);
     const chosen = readStateGuards(definition, parameters);
@@ -3734,9 +3735,12 @@ export const frameModel = (
       if (kind !== undefined) fairness.push(`${kind}(${head})`);
       return;
     }
-    const domains = parameters.map((parameter) =>
-      chosen.has(parameter) ? GUARDED : getDomain(parameter),
-    );
+    const domains = parameters.map((parameter) => {
+      if (!chosen.has(parameter)) return getDomain(parameter);
+      const domain = findDomain(parameter.type, { node: parameter.node.type });
+      if (!isInfinite(domain)) guardSamples.set(parameter.tla, writeBoundNames(domain));
+      return GUARDED;
+    });
     const independent = parameters.flatMap((parameter, index) =>
       chosen.get(parameter) === true ? [] : [`${parameter.tla} \\in ${domains[index]}`],
     );
@@ -3972,6 +3976,7 @@ export const frameModel = (
     variables: stateNames.map((name): StateVariable => ({ name })),
     notes,
     bindings,
+    guardSamples,
     imported,
     constructors: calledPaths,
     properties: new Set(

@@ -273,11 +273,27 @@ Shown(s, v, depth) ==
                    IN [k \in {ShownKey(keys[i]) : i \in DOMAIN keys} |-> shown(keys[CHOOSE i \in DOMAIN keys : ShownKey(keys[i]) = k])]
     [] OTHER -> Assert(FALSE, "tla-ts can't show a symbol or a BigInt yet")
 ShownBinding(s, name) == LET v == BindingValue(s, name) IN IF IsAbrupt(v) THEN TsUndefined ELSE Shown(v.s, Val(v), 0)
+UsesSetHas(s, o) ==
+  LET p == O(s, Intrinsic(s, "SetPrototype"))
+      key == SV("has")
+  IN /\ o.proto = Intrinsic(s, "SetPrototype") /\ ~HasProp(o, key) /\ HasProp(p, key)
+     /\ LET method == p.props[PropBucket(key)][key].value IN
+        method # Absent /\ IsObject(method) /\ O(s, method).class = "builtin" /\ O(s, method).slots.id = <<"Set", "has">>
 \* The elements of the Set that a call returns, which a guard chooses a parameter from.
 GuardElements(s, name, args) ==
-  LET r == Completed(ModelCall(s, name, args)) IN
+  LET start == StepStart(s)
+      r == Completed(ModelCall(start, name, args)) IN
   IF ~IsObject(Val(r)) \/ O(r.s, Val(r)).class # "set" THEN Assert(FALSE, "tla-ts can't choose a parameter from a value other than a Set")
-  ELSE [state |-> r.s, elements |-> Range(SelectSeq(O(r.s, Val(r)).slots.setData, LAMBDA e : e # Empty))]
+  ELSE LET o == O(r.s, Val(r))
+       IN [state |-> r.s, elements |-> Range(SelectSeq(o.slots.setData, LAMBDA e : e # Empty)),
+           safe |-> ~IsChanged(start, r) /\ UsesSetHas(r.s, o)]
+\* An early return can skip a dependent receiver entirely.
+SkipGuard == [elements |-> {}, safe |-> FALSE]
+\* Keep the actual members, including object identities, distinct from samples of the parameter type.
+GuardValues(g, samples) ==
+  IF g.safe THEN {Shown(g.state, e, 0) : e \in g.elements}
+  ELSE {<<TRUE, Shown(g.state, e, 0)>> : e \in g.elements} \cup {<<FALSE, x>> : x \in samples}
+GuardMember(g, x) == CHOOSE e \in g.elements : Shown(g.state, e, 0) = (IF g.safe THEN x ELSE x[2])
 \* The built-in methods that change the collection or array they're called on, as today's compiler
 \* reads a step's changes: a step that calls one on what existed before it changes the state, as
 \* one that writes does, even where the collection stays as it was.
@@ -643,6 +659,8 @@ interface Application {
 }
 
 interface Guard {
+  samples: string;
+  converter: string | undefined;
   name: string;
   parameters: string[];
   native: string | undefined;
@@ -1511,7 +1529,7 @@ const planModel = (
   };
 
   const notes = [...today.notes];
-  const getGuard = (action: string, parameter: string) => {
+  const getGuard = (action: string, parameter: string, bound: string) => {
     const definition = exported.get(action);
     const body =
       definition === undefined || !("body" in definition.node) ? undefined : definition.node.body;
@@ -1562,7 +1580,22 @@ const planModel = (
     const name = `$tlaTsGuard${appended.length}`;
     appended.push(`const ${name} = (${parameters.join(", ")}) => ${getStrippedText(set)};`);
     entries.add(name);
-    return { name, parameters, native: native?.getExpressionOperator(set, parameters) };
+    const samples = today.guardSamples.get(bound);
+    const parsed =
+      samples === undefined
+        ? undefined
+        : parseModule(`---- MODULE Samples ----\nValues == ${samples}\n====`).definitions[0];
+    const domain = parsed?.kind === "Operator" ? parsed.body : undefined;
+    return {
+      name,
+      parameters,
+      samples:
+        domain === undefined
+          ? `Assert(FALSE, "tla-ts can't sample ${action}'s parameter ${parameter} outside its Set guard")`
+          : printExpression(rewriteGuards(domain)),
+      converter: domain === undefined ? undefined : getConverter(domain).name,
+      native: native?.getExpressionOperator(set, parameters),
+    };
   };
   const getNativeGuardCall = (
     action: string,
@@ -1666,6 +1699,18 @@ const planModel = (
               ? getApplication(expression.action)
               : undefined;
   const actionParameters = new Map<string, string[]>();
+  const readGuard = (guard: Guard, state: string, args: string[], dependencies: string[]) => {
+    const call = `GuardElements(${state}, ${getUnitsOf(guard.name)}, <<${args.join(", ")}>>)`;
+    return dependencies.length === 0
+      ? call
+      : `IF ${dependencies.join(" /\\ ")} THEN ${call} ELSE SkipGuard`;
+  };
+  const guardArgument = (guard: Guard, name: string, state: string, value: string) => {
+    const member = `[s |-> ${state}, v |-> GuardMember(${name}, ${value})]`;
+    return guard.converter === undefined
+      ? member
+      : `IF ${name}.safe \\/ ${value}[1] THEN ${member} ELSE ${guard.converter}(${state}, ${value}[2])`;
+  };
   const getGuardDomain = (application: Application, bound: string): Expression => {
     const action = application.name;
     const parameters = application.args;
@@ -1674,7 +1719,7 @@ const planModel = (
     if (parameter === undefined) {
       throw new TlaTypeScriptError(`tla-ts can't tell which parameter of ${action} ${bound} is`);
     }
-    const guard = getGuard(action, parameter);
+    const guard = getGuard(action, parameter, bound);
     const read = guard.parameters.map((name) => {
       const index = exported.get(action)?.parameters.indexOf(name) ?? -1;
       const choice = guardChoices.get(action)?.get(index);
@@ -1693,12 +1738,18 @@ const planModel = (
       const previous = index === 0 ? getState("a[1]") : `e${index}.s`;
       return entry.choice === undefined
         ? `e${index + 1} == ${entry.converter}(${previous}, a[${index + 2}])`
-        : `c${index + 1} == GuardElements(${previous}, ${getUnitsOf(entry.choice.name)}, <<>>)\n      e${index + 1} == [s |-> c${index + 1}.state, v |-> CHOOSE e \\in c${index + 1}.elements : Shown(c${index + 1}.state, e, 0) = a[${index + 2}]]`;
+        : `c${index + 1} == ${readGuard(entry.choice, previous, [], [])}\n      e${index + 1} == ${guardArgument(entry.choice, `c${index + 1}`, previous, `a[${index + 2}]`)}`;
     };
+    const call = readGuard(
+      guard,
+      read.length === 0 ? getState("a[1]") : `e${read.length}.s`,
+      read.map((_value, index) => `e${index + 1}.v`),
+      read.flatMap((entry, index) => (entry.choice === undefined ? [] : [`c${index + 1}.safe`])),
+    );
     const jsTla = define(
       "GuardDomain",
       (name) =>
-        `${name}(a) ==\n  LET ${read.map(getRead).join("\n      ")}${read.length === 0 ? "" : "\n     "} g == GuardElements(${read.length === 0 ? getState("a[1]") : `e${read.length}.s`}, ${getUnitsOf(guard.name)}, <<${read.map((_value, index) => `e${index + 1}.v`).join(", ")}>>)\n  IN {Shown(g.state, e, 0) : e \\in g.elements}`,
+        `${name}(a) ==\n  LET ${read.map(getRead).join("\n      ")}${read.length === 0 ? "" : "\n     "} g == ${call}\n  IN GuardValues(g, ${guard.samples})`,
     );
     const nativeGuard = getNativeGuardCall(action, guard, "a[1]", (index) => {
       const parameterIndex = guard.parameters.indexOf(
@@ -1946,15 +1997,25 @@ const planModel = (
             const choice = guardChoices.get(action)?.get(index);
             const converter = boundConverters.get(`${action} ${index}`);
             const previous = index === 0 ? state : `e${index}.s`;
-            return choice !== undefined
-              ? `g${index + 1} == GuardElements(${previous}, ${getUnitsOf(choice.name)}, <<${choice.parameters.map((name) => `e${parameters.indexOf(name) + 1}.v`).join(", ")}>>)\n      e${index + 1} == [s |-> ${previous}, v |-> CHOOSE e \\in g${index + 1}.elements : Shown(g${index + 1}.state, e, 0) = ${values(index)}]`
-              : converter === undefined
-                ? (() => {
-                    throw new TlaTypeScriptError(
-                      `tla-ts can't tell the domain of ${action}'s parameter ${parameters[index]}`,
-                    );
-                  })()
-                : `e${index + 1} == ${converter}(${previous}, ${values(index)})`;
+            if (choice !== undefined) {
+              const indexes = choice.parameters.map((name) => parameters.indexOf(name));
+              const call = readGuard(
+                choice,
+                previous,
+                indexes.map((position) => `e${position + 1}.v`),
+                indexes.flatMap((position) =>
+                  guardChoices.get(action)?.has(position) ? [`g${position + 1}.safe`] : [],
+                ),
+              );
+              return `g${index + 1} == ${call}\n      e${index + 1} == ${guardArgument(choice, `g${index + 1}`, previous, values(index))}`;
+            }
+            return converter === undefined
+              ? (() => {
+                  throw new TlaTypeScriptError(
+                    `tla-ts can't tell the domain of ${action}'s parameter ${parameters[index]}`,
+                  );
+                })()
+              : `e${index + 1} == ${converter}(${previous}, ${values(index)})`;
           })
           .join(
             "\n      ",

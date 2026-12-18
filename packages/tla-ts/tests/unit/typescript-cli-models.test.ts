@@ -7,6 +7,54 @@ import { copyFixtures, getExit, runCli, runNode } from "./typescript-cli-harness
 import { DIST_CLI } from "./cli-harness";
 
 describe("the CLI with TypeScript files", () => {
+  it.each([
+    ["number", "function read() { failed = true; return allowed; }", "read()", "false"],
+    ["number", "allowed.has = () => true;", "allowed", "id === 2"],
+    ["string", "Set.prototype.has = () => true;", "allowed", 'id === ""'],
+    ["{ x: number }", "allowed.has = () => true;", "allowed", "true"],
+    ["number | string", "allowed.has = () => true;", "allowed", "true"],
+  ])("keeps calls outside a Set of %s with %s", (type, setup, receiver, value) => {
+    const directory = copyFixtures("passing");
+    writeFileSync(
+      join(directory, "guard.ts"),
+      `
+      let failed = false;
+      const allowed = new Set<${type}>(${type === "number" ? "[1]" : ""});
+      ${setup}
+      export function take(id: ${type}) {
+        if (!${receiver}.has(id)) return;
+        failed = ${value};
+      }
+      export const safe = () => !failed;
+    `,
+    );
+    const result = runCli(directory, ["guard.ts"]);
+    expect(result.status).toBe(12);
+    expect(result.stdout).toContain("Invariant safe is violated");
+  });
+
+  it("keeps calls outside a Set without evaluating a skipped guard", () => {
+    const directory = copyFixtures("passing");
+    writeFileSync(
+      join(directory, "guard.ts"),
+      `
+      let touched = false;
+      const groups = new Set(["a"]);
+      const members = new Map([["a", new Set([1])]]);
+      function touch() { touched = true; return groups; }
+      export function take(group: string, id: number) {
+        if (!touch().has(group)) return;
+        if (!members.get(group)!.has(id)) return;
+        touched = false;
+      }
+      export const safe = () => !touched;
+    `,
+    );
+    const result = runCli(directory, ["guard.ts"]);
+    expect(result.status).toBe(12);
+    expect(result.stdout).toContain("Invariant safe is violated");
+  });
+
   it("loads the compiler once with require in the checking worker", () => {
     const directory = copyFixtures("passing");
     const hook = `import { registerHooks } from "node:module";
