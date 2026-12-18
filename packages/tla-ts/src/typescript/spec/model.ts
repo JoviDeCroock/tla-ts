@@ -1861,7 +1861,9 @@ const planModel = (
     argumentsOf = name,
   ) => {
     const operator =
-      hasRest(argumentsOf) || today.callSites.has(argumentsOf)
+      hasRest(argumentsOf) ||
+      today.callSites.has(argumentsOf) ||
+      (bindings.has(argumentsOf) && today.keptCounts.has(argumentsOf))
         ? undefined
         : native?.getOperator(name);
     const parameters = exported.get(argumentsOf)?.parameters ?? [];

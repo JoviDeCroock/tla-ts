@@ -29,6 +29,84 @@ registerHooks({
     expect(result.stdout).toContain("4 distinct states found");
   });
 
+  it.each([
+    ["value?: boolean", "arguments.length === 0"],
+    ["first?: boolean, second?: boolean", "arguments.length === 1"],
+    ["value: boolean = fallback()", "false"],
+    [
+      "value: boolean = false, other: boolean = false",
+      "arguments.length === 2 && arguments[0] === undefined && other",
+    ],
+  ])("tries omitted and undefined arguments for %s", (parameters, failed) => {
+    const directory = copyFixtures("passing");
+    writeFileSync(
+      join(directory, "optional.ts"),
+      `
+      let missed = false;
+      function fallback() { missed = true; return false; }
+      export function submit(${parameters}) { if (${failed}) missed = true; }
+      export const safe = () => !missed;
+    `,
+    );
+    const result = runCli(directory, ["optional.ts"]);
+    expect(result.status).toBe(12);
+    expect(result.stdout).toContain("Invariant safe is violated");
+  });
+
+  it.each([
+    ["value?: boolean", "value", 12],
+    ["value: boolean", "value?: boolean", 0],
+  ] as const)(
+    "uses the exported signature (%s) to decide whether to omit an argument",
+    (signature, parameter, status) => {
+      const directory = copyFixtures("passing");
+      writeFileSync(
+        join(directory, "optional.ts"),
+        `
+      let missed = false;
+      export const submit: (${signature}) => void = function (${parameter}) {
+        if (arguments.length === 0) missed = true;
+      };
+      export const safe = () => !missed;
+    `,
+      );
+      expect(runCli(directory, ["optional.ts"]).status).toBe(status);
+    },
+  );
+
+  it("tries an empty call allowed by a shorter overload", () => {
+    const directory = copyFixtures("passing");
+    writeFileSync(
+      join(directory, "optional.ts"),
+      `
+      let missed = false;
+      export function submit(value?: boolean): void;
+      export function submit(value: boolean, other: boolean): void;
+      export function submit(value?: boolean, other?: boolean) {
+        if (arguments.length === 0) missed = true;
+      }
+      export const safe = () => !missed;
+    `,
+    );
+    expect(runCli(directory, ["optional.ts"]).status).toBe(12);
+  });
+
+  it("checks a stateless export with its optional argument omitted", () => {
+    const directory = copyFixtures("passing");
+    writeFileSync(
+      join(directory, "optional.ts"),
+      `
+      export function read(value?: boolean) {
+        if (arguments.length === 0) throw new Error("missing");
+        return value;
+      }
+    `,
+    );
+    const result = runCli(directory, ["-strictThrows", "optional.ts"]);
+    expect(result.status).toBe(10);
+    expect(result.stdout).toContain("read throws: missing");
+  });
+
   describe.each([
     ["a declaration", "export default function(value: 0 | 1) { BODY }"],
     ["an arrow", "export default (value: 0 | 1) => { BODY };"],

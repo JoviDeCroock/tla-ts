@@ -3112,17 +3112,29 @@ export const frameModel = (
   };
   const keptCounts = new Map<Exported, number>();
   const keptProps = new Map<Exported, ReadonlySet<string>>();
+  const getParameterSignature = (definition: Exported) => {
+    if (definition.signature !== undefined) return definition.signature.value;
+    const declaration = definition.declaration;
+    if (!ts.isVariableDeclaration(declaration) || declaration.type === undefined) return undefined;
+    const signatures = checker.getTypeFromTypeNode(declaration.type).getCallSignatures();
+    return signatures.length === 1 ? signatures[0] : undefined;
+  };
   const getParameters = (definition: Exported): Parameter[] =>
     definition.node.parameters.slice(0, keptCounts.get(definition)).map((node, index) => {
-      const symbol = definition.signature?.value.getParameters()[index];
+      const signature = getParameterSignature(definition);
+      const symbol = signature?.getParameters()[index];
+      const type =
+        symbol === undefined
+          ? getType(node)
+          : checker.getTypeOfSymbolAtLocation(symbol, definition.declaration);
       return {
         node,
         name: node.name.getText(),
         symbol: ts.isIdentifier(node.name) ? getSymbol(node.name) : undefined,
         type:
-          symbol === undefined
-            ? getType(node)
-            : checker.getTypeOfSymbolAtLocation(symbol, definition.declaration),
+          symbol !== undefined || node.initializer === undefined
+            ? type
+            : checker.getNullableType(type, ts.TypeFlags.Undefined),
         props: index === 0 ? keptProps.get(definition) : undefined,
       };
     });
@@ -3850,6 +3862,54 @@ export const frameModel = (
       list(section, definition.name);
     }
   };
+  const exportIndexes = new Map(exported.map((definition, index) => [definition.name, index]));
+  const properties = new Set(
+    exported.flatMap((definition) => (definition.label === undefined ? [] : [definition.name])),
+  );
+  const translateOmissions = (definition: Exported, translate: (entry: Exported) => void) => {
+    if (
+      definition.signature?.isArityDispatched ||
+      callSites.has(definition.name) ||
+      components.has(definition) ||
+      isStarted(definition.node)
+    )
+      return;
+    const parameters =
+      getParameterSignature(definition)?.getDeclaration()?.parameters ?? definition.node.parameters;
+    const translateCount = (count: number) => {
+      const name = getExportName(definition.name);
+      const shorter = { ...definition, name };
+      bindings.set(name, bindings.get(definition.name) ?? definition.name);
+      if (properties.has(definition.name)) properties.add(name);
+      const index = exportIndexes.get(definition.name);
+      if (index !== undefined) exportIndexes.set(name, index);
+      keptCounts.set(shorter, count);
+      boundIndexes.length = 0;
+      translate(shorter);
+    };
+    let count =
+      keptCounts.get(definition) ?? Math.min(parameters.length, definition.node.parameters.length);
+    const last = parameters[count - 1];
+    if (last?.dotDotDotToken !== undefined && checker.isArrayType(getType(last))) count--;
+    while (count > 0 && checker.isOptionalParameter(parameters[count - 1])) {
+      count--;
+      translateCount(count);
+    }
+    if (
+      count > 0 &&
+      definition.signature !== undefined &&
+      ts.isFunctionDeclaration(definition.declaration) &&
+      checker
+        .getTypeAtLocation(definition.identifier)
+        .getCallSignatures()
+        .some((signature) =>
+          signature
+            .getDeclaration()
+            ?.parameters.every((parameter) => checker.isOptionalParameter(parameter)),
+        )
+    )
+      translateCount(0);
+  };
   const unsettled = new Set<string>();
   for (const definition of called) {
     boundIndexes.length = 0;
@@ -3861,6 +3921,7 @@ export const frameModel = (
     }
     if (steps.includes(definition)) {
       translateStep(definition);
+      translateOmissions(definition, translateStep);
       continue;
     }
     if (hooks.has(definition)) {
@@ -3890,6 +3951,7 @@ export const frameModel = (
       isBuilt
     ) {
       translateCall(definition);
+      translateOmissions(definition, translateCall);
       continue;
     }
     predicates.push(`${definition.name} == TRUE`);
@@ -3974,9 +4036,7 @@ export const frameModel = (
     bindings,
     imported,
     constructors: calledPaths,
-    properties: new Set(
-      exported.flatMap((definition) => (definition.label === undefined ? [] : [definition.name])),
-    ),
+    properties,
     signatures: new Map(
       exported.flatMap((definition) =>
         definition.signature === undefined || definition.imported !== undefined
@@ -3995,7 +4055,7 @@ export const frameModel = (
     hooks: new Set(
       called.flatMap((definition) => (hooks.has(definition) ? [definition.name] : [])),
     ),
-    exportIndexes: new Map(exported.map((definition, index) => [definition.name, index])),
+    exportIndexes,
     started: steps.flatMap((definition) => (isStarted(definition.node) ? [definition.name] : [])),
   };
 };
